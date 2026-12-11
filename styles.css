@@ -1489,3 +1489,51 @@ button.question:hover .q-go {
   white-space: nowrap;
   border: 0;
 }
+
+/* ---------- Registration window ---------- */
+#gate-dialog {
+  width: min(520px, calc(100% - 32px));
+  max-height: 94vh;
+  padding: 40px;
+  overflow-y: auto;
+}
+#gate-dialog::backdrop {
+  background: #102b39f5;
+  backdrop-filter: blur(10px);
+}
+#gate-dialog h2 {
+  padding-right: 0;
+  margin: 8px 0 10px;
+}
+#gate-dialog .field input[aria-invalid="true"] {
+  border-color: #b3261e;
+}
+#gate-dialog .button {
+  width: 100%;
+  justify-content: center;
+  margin-top: 6px;
+}
+#gate-dialog .button[disabled] {
+  opacity: 0.65;
+  cursor: progress;
+}
+#gate-dialog .notice {
+  margin: 0 0 14px;
+}
+.gate-consent {
+  margin: 18px 0 0;
+  line-height: 1.7;
+}
+@media (max-width: 600px) {
+  #gate-dialog {
+    padding: 26px 22px;
+  }
+}
+@media print {
+  #gate-dialog {
+    display: none;
+  }
+}
+.gate-consent a {
+  text-decoration: underline;
+}

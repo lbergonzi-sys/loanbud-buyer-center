@@ -566,8 +566,95 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
+/* Buyer Resource Center: visitor registration (name, email, phone).
+   Validates the three fields and builds the HubSpot Forms submission.
+   The only data this site sends anywhere is this one submission to LoanBud's HubSpot form. */
+(function (root) {
+  'use strict';
+
+  /* Set formId to the HubSpot form GUID. If it is empty the registration window is not shown. */
+  var config = {
+    portalId: '8634938',
+    formId: 'fc8dbb76-d419-46b5-98f1-08cb3764bb7a',
+    endpoint: 'https://api.hsforms.com/submissions/v3/integration/submit/',
+    privacyUrl: 'https://loanbud.com/privacy-policy/',
+    flagKey: 'loanbud-buyer-center-registered',
+    pageName: 'Buyer Resource Center',
+  };
+
+  function clean(value, max) {
+    return String(value === null || value === undefined ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max);
+  }
+
+  function validateName(raw) {
+    var value = clean(raw, 80);
+    if (!value) return { value: '', error: 'Enter your name.' };
+    if (value.length < 2 || !/[A-Za-zÀ-ɏ]/.test(value)) return { value: value, error: 'Enter your first and last name.' };
+    if (/[<>@\/\\]|https?:/i.test(value)) return { value: value, error: 'Use letters only in your name.' };
+    return { value: value, error: '' };
+  }
+
+  function validateEmail(raw) {
+    var value = clean(raw, 120).toLowerCase();
+    if (!value) return { value: '', error: 'Enter your email address.' };
+    if (!/^[^\s@<>()"',;:\\]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(value) || value.indexOf('..') !== -1) {
+      return { value: value, error: 'Enter a valid email address, like name@example.com.' };
+    }
+    return { value: value, error: '' };
+  }
+
+  function validatePhone(raw) {
+    var text = clean(raw, 30);
+    if (!text) return { value: '', error: 'Enter your phone number.' };
+    if (!/^\+?[0-9 ().\-]+$/.test(text)) return { value: text, error: 'Use digits only in your phone number.' };
+    var digits = text.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 15) return { value: text, error: 'Enter a phone number with 10 to 15 digits, including area code.' };
+    return { value: (text.charAt(0) === '+' ? '+' : '') + digits, error: '' };
+  }
+
+  function splitName(full) {
+    var parts = clean(full, 80).split(' ');
+    return { first: parts[0] || '', last: parts.slice(1).join(' ') };
+  }
+
+  /** Checks all three fields. Returns { ok, values, errors } and never throws. */
+  function validate(input) {
+    var data = input || {};
+    var name = validateName(data.name), email = validateEmail(data.email), phone = validatePhone(data.phone);
+    return {
+      ok: !name.error && !email.error && !phone.error,
+      values: { name: name.value, email: email.value, phone: phone.value },
+      errors: { name: name.error, email: email.error, phone: phone.error },
+    };
+  }
+
+  /** Body for the HubSpot Forms v3 submission endpoint. */
+  function buildSubmission(values, pageUri) {
+    var n = splitName(values.name);
+    var fields = [
+      { objectTypeId: '0-1', name: 'firstname', value: n.first },
+      { objectTypeId: '0-1', name: 'email', value: values.email },
+      { objectTypeId: '0-1', name: 'phone', value: values.phone },
+    ];
+    if (n.last) fields.splice(1, 0, { objectTypeId: '0-1', name: 'lastname', value: n.last });
+    return { fields: fields, context: { pageUri: String(pageUri || '').split('#')[0].split('?')[0], pageName: config.pageName } };
+  }
+
+  function submitUrl() {
+    return config.endpoint + encodeURIComponent(config.portalId) + '/' + encodeURIComponent(config.formId);
+  }
+
+  var api = {
+    config: config, validate: validate, validateName: validateName, validateEmail: validateEmail,
+    validatePhone: validatePhone, splitName: splitName, buildSubmission: buildSubmission, submitUrl: submitUrl,
+  };
+  root.BRC = root.BRC || {};
+  root.BRC.lead = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
 /* Buyer Resource Center: user interface.
-   Depends on BRC.content (content.js), BRC.calc (calc.js) and BRC.store (store.js). */
+   Depends on BRC.content (content.js), BRC.calc (calc.js), BRC.store (store.js) and BRC.lead (lead.js). */
 (function () {
   'use strict';
 
@@ -688,6 +775,7 @@
   }
 
   function openFromHash() {
+    if (!registered) return;
     var m = /^#module-(\d+)$/.exec(location.hash);
     if (m) {
       var n = Number(m[1]) - 1;
@@ -836,7 +924,7 @@
     return 'LOANBUD | BUYER READINESS CHECKLIST\nEducational planning aid\nPrepared ' + date + '\n\n' +
       state.checked.length + ' of ' + TOTAL_CHECKS + ' checkpoints marked\n\n' + body + '\n\n' +
       'Open items: ' + (TOTAL_CHECKS - state.checked.length) + '. Bring unresolved items to your lender and transaction advisors.\n\n' +
-      content.meta.checklistDisclaimer + '\nPrepared in your browser with the LoanBud Buyer Resource Center. Nothing was sent to LoanBud.\n';
+      content.meta.checklistDisclaimer + '\nPrepared in your browser with the LoanBud Buyer Resource Center. Your checklist was not sent to LoanBud.\n';
   }
 
   function downloadChecklist() {
@@ -848,6 +936,94 @@
     a.click();
     a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  /* ---------- Registration ---------- */
+
+  var lead = window.BRC.lead;
+  var registered = false;
+  var gateFailures = 0;
+  var GATE_FIELDS = ['name', 'email', 'phone'];
+
+  function hasRegistered() {
+    try { return window.localStorage.getItem(lead.config.flagKey) === '1'; } catch (e) { return false; }
+  }
+
+  function setGateError(id, message) {
+    var input = $('#gate-' + id), holder = $('#gate-' + id + '-err');
+    input.setAttribute('aria-invalid', message ? 'true' : 'false');
+    if (message) input.setAttribute('aria-describedby', 'gate-' + id + '-err'); else input.removeAttribute('aria-describedby');
+    holder.textContent = message;
+    holder.hidden = !message;
+  }
+
+  function setGateStatus(message) {
+    var status = $('#gate-status');
+    status.textContent = message;
+    status.hidden = !message;
+  }
+
+  /** Opens the site. Only a flag is remembered; the contact details are never stored in the browser. */
+  function finishGate(remember) {
+    registered = true;
+    if (remember) { try { window.localStorage.setItem(lead.config.flagKey, '1'); } catch (e) { /* storage blocked: ask again next visit */ } }
+    var dialog = $('#gate-dialog');
+    if (dialog.open) dialog.close();
+    $('#gate-form').reset();
+    $('#gate-submit').disabled = false;
+    $('#gate-submit').textContent = 'Continue to the Resource Center';
+    openFromHash();
+  }
+
+  function submitGate(e) {
+    e.preventDefault();
+    var button = $('#gate-submit');
+    if (button.disabled) return;
+    var checked = lead.validate({ name: $('#gate-name').value, email: $('#gate-email').value, phone: $('#gate-phone').value });
+    GATE_FIELDS.forEach(function (id) { setGateError(id, checked.errors[id]); });
+    setGateStatus('');
+    if (!checked.ok) {
+      $('#gate-' + GATE_FIELDS.filter(function (id) { return checked.errors[id]; })[0]).focus();
+      return;
+    }
+    button.disabled = true;
+    button.textContent = 'Sending…';
+    var rejected = false;
+    window.fetch(lead.submitUrl(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(lead.buildSubmission(checked.values, location.href)),
+      credentials: 'omit',
+    }).then(function (response) {
+      if (response.ok) { finishGate(true); return; }
+      rejected = response.status >= 400 && response.status < 500;
+      throw new Error('registration status ' + response.status);
+    }).catch(function () {
+      button.disabled = false;
+      button.textContent = 'Continue to the Resource Center';
+      if (rejected) {
+        setGateStatus('We could not accept those details. Check your email address and phone number, then try again.');
+        return;
+      }
+      gateFailures += 1;
+      // If the registration service cannot be reached twice, let the visitor in and ask again next visit.
+      if (gateFailures >= 2) { finishGate(false); return; }
+      setGateStatus('We could not save your details. Check your connection and try again.');
+    });
+  }
+
+  function openGate() {
+    var dialog = $('#gate-dialog');
+    $('#gate-form').addEventListener('submit', submitGate);
+    $('#gate-form').addEventListener('input', function (e) {
+      var id = e.target.id ? e.target.id.replace('gate-', '') : '';
+      if (GATE_FIELDS.indexOf(id) !== -1 && e.target.getAttribute('aria-invalid') === 'true') setGateError(id, '');
+    });
+    // Registration is required: Escape and outside clicks do not dismiss this window.
+    dialog.addEventListener('cancel', function (e) { e.preventDefault(); });
+    dialog.addEventListener('close', function () { if (!registered) dialog.showModal(); });
+    dialog.showModal();
+    $('#gate-name').focus();
   }
 
   /* ---------- Events ---------- */
@@ -938,7 +1114,7 @@
         setTimeout(restoreFocus, 0);
       });
       d.addEventListener('click', function (e) {
-        if (e.target !== d) return;
+        if (e.target !== d || d.id === 'gate-dialog') return;
         var r = d.getBoundingClientRect();
         if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) d.close();
       });
@@ -946,6 +1122,7 @@
     window.addEventListener('hashchange', openFromHash);
     window.addEventListener('storage', function (e) {
       // Another tab changed progress: mirror it here without touching what is being typed.
+      if (e.key === lead.config.flagKey && e.newValue === '1' && !registered) { finishGate(false); return; }
       if (e.key !== store.key || e.newValue === null) return;
       if (!store.reload(e.newValue)) return;
       state = store.state;
@@ -958,7 +1135,12 @@
     renderChecklist();
     var note = $('#storage-note');
     if (note) note.hidden = store.persistent;
-    openFromHash();
+    if (lead.config.formId && !hasRegistered()) {
+      openGate();
+    } else {
+      registered = true;
+      openFromHash();
+    }
   }
 
   window.addEventListener('error', showFailure);
